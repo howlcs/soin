@@ -1,0 +1,12 @@
+# Build output
+build/
+app/.build/
+app/.swiftpm/
+mod-tools/build*/
+
+# OS
+.DS_Store
+
+# Misc
+.claude
+*.todo
