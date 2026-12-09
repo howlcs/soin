@@ -44,6 +44,10 @@ namespace lol::patcher {
                     fs::path const& game_path,
                     fs::names const& opts) -> void;
 
+    /// Runs the patcher's scan on the game executable on disk, without the
+    /// game running. Throws with the reason when this build can't be patched.
+    extern auto check(fs::path const& game_path) -> void;
+
     struct PatcherTimeout : std::runtime_error {
         using std::runtime_error::runtime_error;
     };

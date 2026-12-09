@@ -34,6 +34,30 @@ struct ModToApply: Sendable {
     /// Already in the form mkoverlay reads, made by soin for this game
     /// version: linked in place instead of imported (voice packs are GBs).
     var prepared = false
+    /// Shown when two mods conflict.
+    var title = ""
+    /// Overrides earlier mods that change the same files: the user chose it.
+    var wins = false
+}
+
+/// Two selected mods change the same game files and neither was chosen yet.
+struct ModConflict: Error, Equatable, Sendable {
+    /// Paths of the two mods, as in ModToApply.
+    let first: String, second: String
+    let firstTitle: String, secondTitle: String
+}
+
+/// Collects the "Conflict: <a> <b>" line mkoverlay prints before failing.
+private final class ConflictLine: @unchecked Sendable {
+    private let lock = NSLock()
+    private var names: (String, String)?
+    func feed(_ line: String) {
+        guard line.hasPrefix("Conflict: ") else { return }
+        let parts = line.dropFirst("Conflict: ".count).split(separator: " ")
+        guard parts.count == 2 else { return }
+        lock.withLock { names = (String(parts[0]), String(parts[1])) }
+    }
+    var value: (String, String)? { lock.withLock { names } }
 }
 
 /// Builds the overlay as the user, then runs the patcher through the root helper.
@@ -43,6 +67,8 @@ final class Patcher {
     private(set) var status: PatcherStatus = .idle
     /// Share of the overlay build done (0...1), while importing and building.
     private(set) var progress: Double?
+    /// The last apply stopped on two mods that change the same files.
+    var conflict: ModConflict?
 
     @ObservationIgnored private var running: Process?
     @ObservationIgnored private var runningStdin: FileHandle?
@@ -58,6 +84,7 @@ final class Patcher {
         let gen = generation
         status = .importing
         progress = 0
+        conflict = nil
         let previous = detachRunning()
         let report: @Sendable (Double) -> Void = { [weak self] value in
             self?.update(gen) { patcher in
@@ -69,6 +96,8 @@ final class Patcher {
         queue.async { [weak self] in
             Patcher.shutDown(previous)
             do {
+                // Before anything is built: an update may have broken the patch.
+                try GameCheck.run(gamePath)
                 // Language mods first: skins later in the list win over them.
                 let all = (try extras()) + mods
                 guard !all.isEmpty else {
@@ -80,6 +109,8 @@ final class Patcher {
                 }, progress: report)
                 self?.update(gen) { $0.progress = 1 }
                 try self?.launch(gen: gen, gamePath: gamePath)
+            } catch let conflict as ModConflict {
+                self?.update(gen) { $0.status = .idle; $0.progress = nil; $0.conflict = conflict }
             } catch {
                 self?.update(gen) { $0.status = .error(error.localizedDescription); $0.progress = nil }
             }
@@ -194,15 +225,23 @@ final class Patcher {
         if let error = failures.first { throw error }
 
         step(.buildingOverlay)
+        let conflictLine = ConflictLine()
         do {
             try runModTools(["mkoverlay", Paths.installed.path, Paths.overlay.path, "--game:\(gamePath)",
                              "--mods:" + names.joined(separator: "/"),
                              "--targets:" + mods.map { String($0.target) }.joined(separator: "/"),
-                             "--yielding:" + zip(mods, names).filter { $0.0.prepared }.map(\.1).joined(separator: "/")]
+                             "--yielding:" + zip(mods, names).filter { $0.0.prepared }.map(\.1).joined(separator: "/"),
+                             "--winning:" + zip(mods, names).filter { $0.0.wins }.map(\.1).joined(separator: "/")]
             ) { line in
+                conflictLine.feed(line)
                 if let value = share.value(overlayLine: line) { progress(value) }
             }
         } catch let error as CommandError where error.message.lowercased().contains("conflict") {
+            let byName = Dictionary(zip(names, mods), uniquingKeysWith: { a, _ in a })
+            if let (a, b) = conflictLine.value, let first = byName[a], let second = byName[b] {
+                throw ModConflict(first: first.path, second: second.path,
+                                  firstTitle: first.title, secondTitle: second.title)
+            }
             throw CommandError(message: "Two selected mods change the same game files, for example two skins for one champion. Deselect one and try again.")
         }
     }
@@ -352,6 +391,33 @@ private final class Failures: @unchecked Sendable {
     private var errors: [Error] = []
     func add(_ error: Error) { lock.lock(); errors.append(error); lock.unlock() }
     var first: Error? { lock.lock(); defer { lock.unlock() }; return errors.first }
+}
+
+/// Whether the patcher can hook the installed League build, found without
+/// the game running: mod-tools runs the patcher's own scan on the game's
+/// executable. A League update can move what the patcher looks for.
+enum GameCheck {
+    struct Unsupported: LocalizedError {
+        let version: String
+        let reason: String
+        var errorDescription: String? {
+            "League \(version) isn't supported by soin's patcher yet, so skins would not load in game (\(reason)). Wait for a soin update."
+        }
+    }
+
+    nonisolated static func version(_ gamePath: String) -> String {
+        let plist = URL(fileURLWithPath: "\(gamePath)/LeagueofLegends.app/Contents/Info.plist")
+        let info = NSDictionary(contentsOf: plist)
+        return info?["CFBundleShortVersionString"] as? String ?? "this version"
+    }
+
+    nonisolated static func run(_ gamePath: String) throws {
+        do {
+            try runModTools(["checkgame", gamePath])
+        } catch let error as CommandError {
+            throw Unsupported(version: version(gamePath), reason: error.message)
+        }
+    }
 }
 
 /// Imported mods in Paths.installed, named after what they were built from.

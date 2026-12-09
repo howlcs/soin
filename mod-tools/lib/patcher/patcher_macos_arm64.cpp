@@ -3,6 +3,7 @@
 #    include <chrono>
 #    include <cstdio>
 #    include <cstring>
+#    include <fstream>
 #    include <functional>
 #    include <thread>
 
@@ -222,8 +223,11 @@ struct Context {
         }
     }
 
-    auto scan(Process const& process) -> void {
-        auto data = process.Dump();
+    auto scan(Process const& process) -> void { scan(process.Dump()); }
+
+    /// Finds what the patch needs in the game executable's bytes. Throws when
+    /// this League build no longer has it: the patch would then fail in game.
+    auto scan(std::vector<char> const& data) -> void {
         auto macho = MachO{};
         macho.parse_data_arm64((MachO::data_t)data.data(), data.size());
 
@@ -275,6 +279,17 @@ struct Context {
         patch_step("fopen stub: mark executable", [&] { process.MarkExecutable(ptr_fopen_stub); });
     }
 };
+
+auto patcher::check(fs::path const& game_path) -> void {
+    auto const exe = game_path / "LeagueofLegends.app" / "Contents" / "MacOS" / "LeagueofLegends";
+    auto data = std::vector<char>{};
+    if (auto file = std::ifstream(exe, std::ios::binary)) {
+        data.assign(std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>());
+    }
+    lol_throw_if_msg(data.empty(), "Can't read the game executable: {}", exe.generic_string());
+    auto ctx = Context{};
+    ctx.scan(data);
+}
 
 auto patcher::run(std::function<void(Message, char const*)> update,
                   fs::path const& profile_path,

@@ -207,8 +207,11 @@ static auto mod_import(fs::path src, fs::path dst, fs::path game, bool noTFT) ->
 
 // Mods named in yielding give way quietly to any later mod that changes the
 // same files (soin's language mods under a skin with its own voice lines).
+// Mods named in winning override earlier mods that change the same files
+// (the user picked them when soin asked). A conflict between two other mods
+// prints "Conflict: <earlier> <later>" (their folder names) before failing.
 static auto mod_mkoverlay(fs::path src, fs::path dst, fs::path game, fs::names mods, fs::names targets, bool noTFT, bool ignoreConflict,
-                          fs::names yielding = {})
+                          fs::names yielding = {}, fs::names winning = {})
     -> void {
     lol_trace_func(lol_trace_var("{}", src), lol_trace_var("{}", dst), lol_trace_var("{}", game));
     lol_throw_if(src.empty());
@@ -229,6 +232,9 @@ static auto mod_mkoverlay(fs::path src, fs::path dst, fs::path game, fs::names m
     auto mod_yields = std::vector<bool>{};
     auto yielding_names = std::unordered_set<std::string>{};
     for (auto const& name : yielding) yielding_names.insert(name.generic_string());
+    auto winning_names = std::unordered_set<std::string>{};
+    for (auto const& name : winning) winning_names.insert(name.generic_string());
+    auto queue_names = std::vector<std::string>{};
     auto target_nums = std::vector<unsigned>{};
     for (auto const& target : targets) {
         auto value = target.generic_string();
@@ -304,11 +310,19 @@ static auto mod_mkoverlay(fs::path src, fs::path dst, fs::path game, fs::names m
                 });
             }
         }
+        auto const wins = winning_names.contains(mod_name.generic_string());
         for (std::size_t i = 0; i != mod_queue.size(); ++i) {
-            mod_queue[i].resolve_conflicts(mod_index, ignoreConflict || mod_yields[i]);
+            try {
+                mod_queue[i].resolve_conflicts(mod_index, ignoreConflict || mod_yields[i] || wins);
+            } catch (std::exception const&) {
+                fmt::print("Conflict: {} {}\n", queue_names[i], mod_name.generic_string());
+                fflush(stdout);
+                throw;
+            }
         }
         mod_queue.push_back(std::move(mod_index));
         mod_yields.push_back(yielding_names.contains(mod_name.generic_string()));
+        queue_names.push_back(mod_name.generic_string());
     }
 
     auto overlay_index = wad::Index{};
@@ -615,7 +629,8 @@ static auto help(fs::path cmd) -> void {
         "copy <src> <dst> --game:<path> --noTFT",
         "export <src> <dst> --game:<path> --noTFT",
         "import <src> <dst> --game:<path> --noTFT",
-        "mkoverlay <modsdir> <overlay> --game:<path> --mods:<name1>/<name2>/<name3>... --targets:<0>/<skinNum>/... --noTFT --ignoreConflict --yielding:<name>/...",
+        "mkoverlay <modsdir> <overlay> --game:<path> --mods:<name1>/<name2>/<name3>... --targets:<0>/<skinNum>/... --noTFT --ignoreConflict --yielding:<name>/... --winning:<name>/...",
+        "checkgame <game folder>",
         "runoverlay <overlay> <configfile> --game:<path> --opts:<none/configless>...",
         "modpkg <src.modpkg> <dstdir> --name:<display name>",
         "voices <manifest url> <dstdir> --locale:<ko_KR> --game:<path>",
@@ -686,7 +701,8 @@ int main(int argc, char** argv) {
                           flags["--targets:"],
                           flags.contains("--noTFT"),
                           flags.contains("--ignoreConflict"),
-                          flags["--yielding:"]);
+                          flags["--yielding:"],
+                          flags["--winning:"]);
         } else if (cmd == "modpkg") {
             utility::modpkg_to_folder(src, dst, flags["--name:"].empty() ? src.stem().string() : flags["--name:"].string());
         } else if (cmd == "voices") {
@@ -695,6 +711,9 @@ int main(int argc, char** argv) {
             custom_font_mod(dst, flags["--game:"], flags["--regular:"], flags["--bold:"]);
         } else if (cmd == "fonts") {
             font_mod(src.generic_string(), dst, flags["--game:"]);
+        } else if (cmd == "checkgame") {
+            patcher::check(src);
+            fmt::print("Supported: {}\n", src.generic_string());
         } else if (cmd == "runoverlay") {
             mod_runoverlay(src, dst, flags["--game:"], flags["--opts:"]);
         } else {

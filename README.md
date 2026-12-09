@@ -13,8 +13,19 @@
 - Import custom mods (.fantome/.zip/.modpkg)
 - Real-time patcher status (importing, waiting for game, skins active, etc.)
 - Game auto-detection - finds your League installation automatically
-- Storage management - clear downloaded skins and patcher data
+- Checks after every League update that the patcher still works with it, before you launch a game
+- Asks which mod wins when two selected mods change the same files, and remembers it
+- Storage management - real disk use of skins, voices, patcher data and cache, each clearable
+- Tells you when a new soin version is out
 - macOS native - Apple Silicon and Intel
+
+## Install
+
+Download the latest `soin-<version>.zip` from [Releases](https://github.com/howlcs/soin/releases), unzip it and move `soin.app` to Applications. soin is not notarized, so run this once before opening it:
+
+```
+xattr -dr com.apple.quarantine /Applications/soin.app
+```
 
 ## Usage
 
@@ -39,6 +50,8 @@ Needs Xcode 16 or later (Swift 5.10+) and cmake. soin runs on macOS 14 or later.
 scripts/build.sh            # universal soin.app in build/ (Apple Silicon + Intel)
 scripts/build.sh --install  # same, then replaces /Applications/soin.app
 ```
+
+To publish a version, run `scripts/release.sh 0.3.0` on a clean `main`: it sets the version, tags and pushes, and GitHub Actions builds and publishes the release.
 
 The interface is SwiftUI (`app/`). Skin import, overlay building and game patching are done by `mod-tools` (C++, `mod-tools/`), which ships inside the app.
 

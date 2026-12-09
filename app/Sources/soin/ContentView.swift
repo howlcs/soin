@@ -66,7 +66,17 @@ struct ContentView: View {
         } message: {
             Text(model.errorMessage ?? "")
         }
-        .onChange(of: model.patcher.status) { _, status in
+        .alert("Two mods change the same game files", isPresented: Binding(
+            get: { model.patcher.conflict != nil },
+            set: { if !$0 { model.patcher.conflict = nil } }
+        ), presenting: model.patcher.conflict) { conflict in
+            Button(conflict.firstTitle) { model.resolveConflict(conflict, winner: conflict.first) }
+            Button(conflict.secondTitle) { model.resolveConflict(conflict, winner: conflict.second) }
+            Button("Cancel", role: .cancel) { model.patcher.conflict = nil }
+        } message: { conflict in
+            Text("\(conflict.firstTitle) and \(conflict.secondTitle) both change some of the same files. Which one should win? soin remembers your choice.")
+        }
+                .onChange(of: model.patcher.status) { _, status in
             if case .error(let message) = status { model.errorMessage = message }
         }
     }
@@ -191,7 +201,8 @@ private struct BottomBar: View {
                         Button("Apply", systemImage: "play.fill") { model.apply() }
                             .glassButtonStyle(prominent: true)
                             .controlSize(.large)
-                            .disabled(countText.isEmpty || model.extras.isDownloadingVoices)
+                            .disabled(countText.isEmpty || model.extras.isDownloadingVoices || model.unsupportedGame != nil)
+                            .help(model.unsupportedGame ?? "")
                             .keyboardShortcut(.return, modifiers: .command)
                     }
                 }
@@ -229,6 +240,8 @@ private struct BottomBar: View {
     @ViewBuilder private var statusIcon: some View {
         if model.extras.voiceProgress != nil, !model.patcher.status.isActive {
             ProgressView().controlSize(.small)
+        } else if model.unsupportedGame != nil, !model.patcher.status.isActive {
+            Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
         } else {
             patcherIcon
         }
@@ -252,6 +265,9 @@ private struct BottomBar: View {
     private var statusText: String {
         if model.extras.voiceProgress != nil, !model.patcher.status.isActive {
             return "Downloading Korean voices…"
+        }
+        if model.unsupportedGame != nil, !model.patcher.status.isActive {
+            return "This League version isn't supported yet"
         }
         return switch model.patcher.status {
         case .idle: "Ready"

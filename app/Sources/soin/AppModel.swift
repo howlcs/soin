@@ -12,15 +12,20 @@ final class AppModel {
     let patcher = Patcher()
     let extras = Extras()
 
-    var gamePath: String? { didSet { defaults.set(gamePath, forKey: "gamePath") } }
+    var gamePath: String? { didSet { defaults.set(gamePath, forKey: "gamePath"); checkGame() } }
     var setupComplete: Bool { didSet { defaults.set(setupComplete, forKey: "setupComplete") } }
     /// Champion name -> selected skin name.
     var selection: [String: String] { didSet { defaults.set(selection, forKey: "selection") } }
     /// Champion name -> in-game skin number the selected skin replaces (0 = default skin).
     var targets: [String: Int] { didSet { defaults.set(targets, forKey: "targets") } }
     var enabledCustoms: Set<String> { didSet { defaults.set(Array(enabledCustoms), forKey: "enabledCustoms") } }
+    /// Mods (by path) the user picked over another that changes the same files.
+    var conflictWinners: Set<String> { didSet { defaults.set(Array(conflictWinners), forKey: "conflictWinners") } }
 
     var errorMessage: String?
+    /// Set when the installed League can't be patched (see GameCheck).
+    private(set) var unsupportedGame: String?
+    @ObservationIgnored private var checkedGameStamp: String?
     var update: AvailableUpdate?
 
     @ObservationIgnored private let defaults = UserDefaults.standard
@@ -33,6 +38,7 @@ final class AppModel {
         selection = defaults.dictionary(forKey: "selection") as? [String: String] ?? [:]
         targets = defaults.dictionary(forKey: "targets") as? [String: Int] ?? [:]
         enabledCustoms = Set(defaults.stringArray(forKey: "enabledCustoms") ?? [])
+        conflictWinners = Set(defaults.stringArray(forKey: "conflictWinners") ?? [])
 
         if let path = gamePath, AppModel.resolveGamePath(path) == nil { gamePath = nil }
         if gamePath == nil, let detected = AppModel.resolveGamePath(AppModel.defaultGamePath), setupComplete {
@@ -56,6 +62,25 @@ final class AppModel {
             }
         }
         Task { update = await AvailableUpdate.check() }
+        checkGame()
+    }
+
+    /// Checks the game again when it changed since the last check: on launch,
+    /// when soin comes to the front (League may have updated meanwhile), and
+    /// when the game folder changes.
+    func checkGame() {
+        guard let gamePath else { unsupportedGame = nil; checkedGameStamp = nil; return }
+        let known = checkedGameStamp
+        Task {
+            let result = await Task.detached { () -> (stamp: String, problem: String?)? in
+                let stamp = ImportCache.gameStamp(gamePath)
+                guard stamp != known else { return nil }
+                do { try GameCheck.run(gamePath); return (stamp, nil) } catch { return (stamp, error.localizedDescription) }
+            }.value
+            guard let result, self.gamePath == gamePath else { return }
+            checkedGameStamp = result.stamp
+            unsupportedGame = result.problem
+        }
     }
 
     func report(_ error: Error) {
@@ -114,10 +139,14 @@ final class AppModel {
         var mods: [ModToApply] = []
         for (champion, skinName) in selection.sorted(by: { $0.key < $1.key }) {
             if let skin = library.downloads.first(where: { $0.championName == champion && $0.skinName == skinName }) {
-                mods.append(ModToApply(path: skin.zipURL.path, target: targets[champion] ?? 0))
+                mods.append(ModToApply(path: skin.zipURL.path, target: targets[champion] ?? 0,
+                                       title: "\(skin.skinName) (\(champion))"))
             }
         }
-        mods += selectedCustoms.map { ModToApply(path: $0.url.path, target: 0) }
+        mods += selectedCustoms.map { ModToApply(path: $0.url.path, target: 0, title: $0.name) }
+        // A mod the user chose wins over the others: it goes last and overrides.
+        for i in mods.indices { mods[i].wins = conflictWinners.contains(mods[i].path) }
+        mods = mods.filter { !$0.wins } + mods.filter(\.wins)
         let (voices, font) = (extras.koreanVoices, extras.font)
         let run = { [patcher] in
             patcher.apply(mods, gamePath: gamePath) {
@@ -130,6 +159,15 @@ final class AppModel {
             await extras.downloadVoices(gamePath: gamePath)
             if let error = extras.voiceError { report(CommandError(message: error)) } else { run() }
         }
+    }
+
+    /// The user picked which of two conflicting mods wins; apply again.
+    func resolveConflict(_ conflict: ModConflict, winner: String) {
+        let loser = winner == conflict.first ? conflict.second : conflict.first
+        conflictWinners.remove(loser)
+        conflictWinners.insert(winner)
+        patcher.conflict = nil
+        apply()
     }
 
     func deleteSkins(champion: String, names: [String]) {

@@ -109,7 +109,7 @@ private struct CustomTile: View {
 struct SettingsView: View {
     @Environment(AppModel.self) private var model
     @State private var launchAtLogin = false
-    @State private var sizes: (content: Int64, work: Int64)?
+    @State private var sizes: StorageSizes?
     @State private var helperState = Helper.State.missing
     @State private var confirmClear = false
 
@@ -142,6 +142,18 @@ struct SettingsView: View {
                             .disabled(active || sizes?.content == 0)
                     }
                 }
+                if let voices = sizes?.voices, voices > 0 {
+                    LabeledContent {
+                        HStack {
+                            Text(formatBytes(voices)).monospacedDigit()
+                            Button("Delete") { deleteVoices() }
+                                .disabled(active || model.extras.isDownloadingVoices)
+                        }
+                    } label: {
+                        Text("Korean voices")
+                        Text("Downloaded again on the next Apply if still switched on")
+                    }
+                }
                 LabeledContent {
                     HStack {
                         Text(sizes.map { formatBytes($0.work) } ?? "…").monospacedDigit()
@@ -152,10 +164,27 @@ struct SettingsView: View {
                     Text("Patcher data")
                     Text("Overlay files, rebuilt on every apply")
                 }
+                LabeledContent {
+                    HStack {
+                        Text(sizes.map { formatBytes($0.cache) } ?? "…").monospacedDigit()
+                        Button("Clear") { clearCache() }
+                            .disabled(sizes?.cache == 0)
+                    }
+                } label: {
+                    Text("Cache")
+                    Text("Skin list and pictures, fetched again when needed")
+                }
+                LabeledContent("Total") {
+                    Text(sizes.map { formatBytes($0.total) } ?? "…").monospacedDigit().fontWeight(.medium)
+                }
             } header: {
                 Text("Storage")
             } footer: {
-                if active { Text("Stop the patcher before clearing data.") }
+                if active {
+                    Text("Stop the patcher before clearing data.")
+                } else {
+                    Text("Overlay files share most of their data with the game, so the Finder shows them much bigger than the space they really take.")
+                }
             }
 
             SwiftUI.Section("Game patcher") {
@@ -197,10 +226,27 @@ struct SettingsView: View {
     }
 
     private func refreshSizes() async {
-        sizes = await Task.detached {
-            (Paths.size(of: Paths.skins) + Paths.size(of: Paths.customs),
-             Paths.size(of: Paths.installed) + Paths.size(of: Paths.overlay))
-        }.value
+        sizes = await Task.detached { StorageSizes.measure() }.value
+    }
+
+    private func deleteVoices() {
+        Task {
+            await model.extras.deleteVoices(gamePath: model.gamePath)
+            await refreshSizes()
+        }
+    }
+
+    private func clearCache() {
+        Task {
+            URLCache.shared.removeAllCachedResponses()
+            await Task.detached {
+                let fm = FileManager.default
+                for name in (try? fm.contentsOfDirectory(atPath: Paths.cacheDir.path)) ?? [] {
+                    try? fm.removeItem(at: Paths.cacheDir.appendingPathComponent(name))
+                }
+            }.value
+            await refreshSizes()
+        }
     }
 
     private func clearWork() {
@@ -297,4 +343,25 @@ func pickGameFolder() -> String? {
     panel.treatsFilePackagesAsDirectories = false
     panel.directoryURL = URL(fileURLWithPath: "/Applications")
     return panel.runModal() == .OK ? panel.url?.path : nil
+}
+
+/// What soin keeps on disk, in real bytes (overlay clones count only what
+/// they don't share with the game).
+struct StorageSizes: Sendable {
+    var content: Int64 = 0
+    var voices: Int64 = 0
+    var work: Int64 = 0
+    var cache: Int64 = 0
+    var total: Int64 = 0
+
+    nonisolated static func measure() -> StorageSizes {
+        var sizes = StorageSizes()
+        sizes.content = Paths.size(of: Paths.skins) + Paths.size(of: Paths.customs)
+        sizes.voices = Paths.size(of: Extras.voicesDir)
+        sizes.work = Paths.size(of: Paths.installed) + Paths.size(of: Paths.overlay)
+        sizes.cache = Paths.size(of: Paths.cacheDir)
+        // Everything in the data folder (fonts too), not only the rows above.
+        sizes.total = Paths.size(of: Paths.dataDir) + sizes.cache
+        return sizes
+    }
 }

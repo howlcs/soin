@@ -1,0 +1,49 @@
+# Builds soin.app and publishes it as a GitHub release when a version tag
+# (v1.2.3) is pushed. soin checks this repo's latest release at launch and
+# shows "Version x available" when it is newer than the running app.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: macos-26
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check the version
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          plist="$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' app/Resources/Info.plist)"
+          if [ "$version" != "$plist" ]; then
+            echo "Tag $GITHUB_REF_NAME does not match Info.plist ($plist). Use scripts/release.sh." >&2
+            exit 1
+          fi
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+
+      - name: Build
+        run: scripts/build.sh
+
+      - name: Package
+        run: ditto -c -k --keepParent build/soin.app "soin-$VERSION.zip"
+
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cat > notes.md <<NOTES
+          Universal build (Apple Silicon and Intel), macOS 14 or later.
+
+          Unzip, move soin.app to Applications, then run once in Terminal:
+
+              xattr -dr com.apple.quarantine /Applications/soin.app
+
+          soin is not notarized, so macOS blocks it until then.
+          NOTES
+          gh release create "$GITHUB_REF_NAME" "soin-$VERSION.zip" \
+            --title "soin $VERSION" --notes-file notes.md --verify-tag
